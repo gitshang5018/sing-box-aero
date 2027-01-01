@@ -83,6 +83,10 @@ func (c *ClientBind) connect() (*wireConn, error) {
 }
 
 func (c *ClientBind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint16, err error) {
+	// neko：BindUpdate 会等旧接收协程退出，但 Cookie 回复不持有 wireguard-go 的 net 读锁，
+	// 仍可进入 connect；用同一把锁发布新一轮的 done 与拨号上下文。
+	c.connAccess.Lock()
+	defer c.connAccess.Unlock()
 	select {
 	case <-c.done:
 		c.done = make(chan struct{})
@@ -151,7 +155,8 @@ func (c *ClientBind) SetMark(mark uint32) error {
 func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
 	udpConn, err := c.connect()
 	if err != nil {
-		time.Sleep(time.Second)
+		// neko：连不上直接报错、不等待。Send 常在 wireguard-go 持有设备状态锁时被调用（Up 时的 keepalive / 握手），
+		// 在这里等会拖慢每个连不上的端点的启动、同时挡住 Down；握手重试由 wireguard-go 的定时器驱动，不会空转
 		return err
 	}
 	destination := netip.AddrPort(ep.(remoteEndpoint))

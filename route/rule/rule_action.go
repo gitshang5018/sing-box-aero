@@ -108,6 +108,8 @@ func NewDNSRuleAction(logger logger.ContextLogger, action option.DNSRuleAction) 
 		return &RuleActionDNSRoute{
 			Server:      action.RouteOptions.Server,
 			Speculative: action.RouteOptions.Speculative,
+			// neko: 查询失败时接着匹配下一条 DNS 规则
+			Fallback: action.RouteOptions.Fallback,
 			RuleActionDNSRouteOptions: RuleActionDNSRouteOptions{
 				Strategy:               C.DomainStrategy(action.RouteOptions.Strategy),
 				Timeout:                time.Duration(action.RouteOptions.Timeout),
@@ -263,6 +265,8 @@ func (r *RuleActionRouteOptions) Descriptions() []string {
 type RuleActionDNSRoute struct {
 	Server      string
 	Speculative bool
+	// neko: 查询失败时接着匹配下一条 DNS 规则
+	Fallback bool
 	RuleActionDNSRouteOptions
 }
 

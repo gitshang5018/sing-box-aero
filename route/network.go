@@ -239,11 +239,16 @@ func (r *NetworkManager) Start(stage adapter.StartStage, scope *adapter.Scope) e
 			defaultInterface := r.currentDefaultInterface()
 			r.interfaceUpdateAccess.Unlock()
 			if defaultInterface == nil {
+				// neko: 平台自己跟踪默认网络、不向核心报告接口的监视器（libcore 的 interfaceMonitorStub）
+				// 没有默认接口是常态：不暂停网络，也不记错误；initialInterface 保持 nil、
+				// networkResetPending 保持 false，Started 阶段不会因此派发接口更新
 				r.interfaceUpdateAccess.Lock()
 				r.initialInterface = nil
 				r.interfaceUpdateAccess.Unlock()
-				r.pauseManager.NetworkPause()
-				r.logger.Error("missing default interface")
+				if !r.noDefaultInterface() {
+					r.pauseManager.NetworkPause()
+					r.logger.Error("missing default interface")
+				}
 			} else {
 				r.pauseManager.NetworkWake()
 				if r.logDefaultInterface(defaultInterface) {
@@ -608,11 +613,24 @@ func (r *NetworkManager) logDefaultInterface(defaultInterface *control.Interface
 	return true
 }
 
+// neko: 平台自己跟踪默认网络、不向核心报告接口的监视器（libcore 的 interfaceMonitorStub）
+// 没有默认接口是常态：不暂停网络，也不记错误。只对非 bindInterface 模式生效，
+// 绑定接口缺失仍按上游暂停并报错
+func (r *NetworkManager) noDefaultInterface() bool {
+	if !r.autoDetectInterface && r.defaultOptions.BindInterface != "" {
+		return false
+	}
+	silent, isSilent := r.interfaceMonitor.(interface{ NoDefaultInterface() bool })
+	return isSilent && silent.NoDefaultInterface()
+}
+
 func (r *NetworkManager) dispatchInterfaceUpdateLocked() {
 	defaultInterface := r.currentDefaultInterface()
 	if defaultInterface == nil {
-		r.pauseManager.NetworkPause()
-		r.logger.Error("missing default interface")
+		if !r.noDefaultInterface() {
+			r.pauseManager.NetworkPause()
+			r.logger.Error("missing default interface")
+		}
 		return
 	}
 	r.pauseManager.NetworkWake()

@@ -493,6 +493,8 @@ type dnsPendingExchange struct {
 	transport adapter.DNSTransport
 	options   adapter.DNSQueryOptions
 	future    *dnsEvaluatedFuture
+	// neko: 查询失败时接着匹配下一条 DNS 规则
+	fallback bool
 }
 
 type dnsWalkSuspension struct {
@@ -731,7 +733,7 @@ func (r *Router) walkDNSRules(ctx context.Context, rules []adapter.DNSRule, mess
 			if state.terminalFuture != nil && state.terminalIndex == state.ruleIndex {
 				return exchangeWithRulesResult{}, &dnsWalkSuspension{pending: &dnsPendingExchange{transport: state.terminalFuture.transport, future: state.terminalFuture}}
 			}
-			return exchangeWithRulesResult{}, &dnsWalkSuspension{pending: &dnsPendingExchange{transport: transport, options: queryOptions}}
+			return exchangeWithRulesResult{}, &dnsWalkSuspension{pending: &dnsPendingExchange{transport: transport, options: queryOptions, fallback: action.Fallback}}
 		case *R.RuleActionReject:
 			if len(state.armedRules) > 0 {
 				return exchangeWithRulesResult{}, &dnsWalkSuspension{drain: true}
@@ -786,7 +788,17 @@ func (r *Router) resumeExchangeWithRules(ctx context.Context, rules []adapter.DN
 		}
 		if suspension != nil {
 			if suspension.pending != nil {
-				return r.finishPendingExchange(ctx, message, state, suspension.pending)
+				result := r.finishPendingExchange(ctx, message, state, suspension.pending)
+				// neko: 查询失败时接着匹配下一条 DNS 规则。除传输错误外，非 success 的 rcode（NXDOMAIN 等）
+				// 也算失败：分区解析（split-horizon）的服务器不能一锤定音
+				if suspension.pending.fallback && ctx.Err() == nil &&
+					(result.err != nil || (result.response != nil && result.response.Rcode != mDNS.RcodeSuccess)) {
+					r.logger.DebugContext(ctx, "fallback to next DNS rule after failure")
+					state.ruleIndex++
+					suspension = nil
+					continue
+				}
+				return result
 			}
 			if (suspension.await != nil && !suspension.await.resolved()) || (suspension.drain && len(state.armedRules) > 0) {
 				select {
@@ -929,7 +941,7 @@ func (r *Router) exchangeWithRulesAsync(ctx context.Context, rules []adapter.DNS
 		callback(result)
 		return
 	}
-	if suspension.pending != nil && suspension.pending.future == nil {
+	if suspension.pending != nil && suspension.pending.future == nil && !suspension.pending.fallback {
 		cancelDNSFutures(state)
 		pending := suspension.pending
 		r.client.ExchangeAsync(adapter.OverrideContext(ctx), pending.transport, message, r.finalizeExchangeOptions(pending.options), nil, func(response *mDNS.Msg, err error) {
@@ -1159,7 +1171,9 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
 	for {
 		dnsCtx := adapter.OverrideContext(ctx)
 		dnsOptions := options
-		transport, rule, ruleIndex = r.matchDNS(ctx, exchangeCtx.rules, true, ruleIndex, isAddressQuery(message), &dnsOptions)
+		// neko: 只有 A / AAAA 查询能交给 fakeip。其余类型（HTTPS、TXT、SRV…）fakeip 只会报错，劫持的 DNS
+		// 出错时不回应答，客户端等到超时；这里跳过 fakeip 规则，让它们落到后面的规则拿真实应答
+		transport, rule, ruleIndex = r.matchDNS(ctx, exchangeCtx.rules, isFakeIPQuery(message), ruleIndex, isAddressQuery(message), &dnsOptions)
 		if rule != nil {
 			switch action := rule.Action().(type) {
 			case *R.RuleActionReject:
@@ -1197,6 +1211,13 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
 			}
 		}
 		if responseCheck != nil && rejected {
+			continue
+		}
+		// neko: legacy 模式同样按 fallback 回退——规则动作带 strategy 就进 legacy，
+		// app 的 DNS 规则都带。判定与规则遍历一致：出错或 rcode 非 success、ctx 未取消
+		if isDNSFallbackRule(rule) && ctx.Err() == nil &&
+			(err != nil || (response != nil && response.Rcode != mDNS.RcodeSuccess)) {
+			r.logger.DebugContext(ctx, "fallback to next DNS rule after failure")
 			continue
 		}
 		return response, transport, err
@@ -1359,10 +1380,15 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
 				dnsOptions.Strategy = r.defaultDomainStrategy
 			}
 			responseAddrs, err = r.client.Lookup(dnsCtx, transport, domain, dnsOptions, responseCheck)
-			if responseCheck == nil || err == nil {
+			// neko: 同 exchangeLegacy 的 fallback；非 success 的 rcode 在 Lookup 里已是 RcodeError
+			fallback := err != nil && ctx.Err() == nil && isDNSFallbackRule(rule)
+			if !fallback && (responseCheck == nil || err == nil) {
 				break
 			}
 			printResult()
+			if fallback {
+				r.logger.DebugContext(ctx, "fallback to next DNS rule after failure")
+			}
 		}
 	}
 response:
@@ -1377,6 +1403,15 @@ func isResolverDiscoveryQuery(question mDNS.Question) bool {
 	return question.Qtype == mDNS.TypeSVCB && len(question.Name) > 5 && strings.EqualFold(question.Name[:5], "_dns.")
 }
 
+// neko: fakeip 能回答的查询（A / AAAA），与 fakeip.Transport.Exchange 的判断一致
+func isFakeIPQuery(message *mDNS.Msg) bool {
+	if len(message.Question) == 0 {
+		return false
+	}
+	qtype := message.Question[0].Qtype
+	return qtype == mDNS.TypeA || qtype == mDNS.TypeAAAA
+}
+
 func isAddressQuery(message *mDNS.Msg) bool {
 	for _, question := range message.Question {
 		if question.Qtype == mDNS.TypeA || question.Qtype == mDNS.TypeAAAA || question.Qtype == mDNS.TypeHTTPS {
@@ -1384,6 +1419,15 @@ func isAddressQuery(message *mDNS.Msg) bool {
 		}
 	}
 	return false
+}
+
+// neko: 命中的是带 fallback 的 route 规则
+func isDNSFallbackRule(rule adapter.DNSRule) bool {
+	if rule == nil {
+		return false
+	}
+	action, isRoute := rule.Action().(*R.RuleActionDNSRoute)
+	return isRoute && action.Fallback
 }
 
 func addressLimitResponseCheck(rule adapter.DNSRule, metadata *adapter.InboundContext) func(response *mDNS.Msg) bool {
