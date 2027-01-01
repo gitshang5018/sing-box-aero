@@ -248,7 +248,11 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 		if err != nil {
 			return nil, err
 		}
-		return client.OpenStream(destination.String())
+		conn, err := client.OpenStream(destination.String())
+		if err != nil {
+			return nil, err
+		}
+		return &streamConn{Conn: conn, destination: destination.String()}, nil
 	case N.NetworkUDP:
 		o.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 		client, err := o.waitClient(ctx, true)
