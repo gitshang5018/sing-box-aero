@@ -6,9 +6,12 @@
 ## 上游基线
 
 - 上游：SagerNet/sing-box **v1.14.13**，commit `e154af2`（Bump version）。
-- 当前 fork 版本：`1.14.13-neko-1`（`constant/version.go`）。
-  这是基线步骤的临时版本号：后续 XHTTP / tsubasa 补丁加完后再定最终版本号，
-  届时同步改 `constant/version.go` 与本文件。
+- 当前 fork 版本：`1.14.13-aero-1`（`constant/version.go`，2027-01-01
+  XHTTP + tsubasa 加完后定版；基线步骤时曾为 `1.14.13-neko-1`）。
+  Release 标签 `v1.14.13-aero-1`，CI `.github/workflows/build-aero.yml`
+  产出 linux amd64/arm64/armv7/mipsle 内核包（路由器标签 +
+  `with_tsubasa`，tsubasa 副本打 faketcp Control 补丁后以
+  `-modfile` + replace 构建）与 `sha256sums.txt`。
 
 ## neko 补丁来源与清单
 
@@ -71,7 +74,7 @@
 
 ## 后续计划
 
-- XHTTP 传输已加（见下节）；tsubasa 补丁再加后定最终版本号。
+- XHTTP、tsubasa 均已加（见下两节），版本号已定 `1.14.13-aero-1`。
 - NekoBox 集成阶段：libcore 本体编译、golden 配置测试、与 libcore
   go.mod 的共享模块版本对齐（`check_versions`）在那时做，本基线未验。
 - AeroWrt 集成阶段：路由器标签构建已在本基线验证（linux/amd64、arm64），
@@ -206,3 +209,26 @@
   15300；204/出口/hark/UDP DNS/10MB 与 yamabiko sidecar 对比
   待路由器或 VPS 视角补测）；路由器真机、Android 真机/libcore、
   faketcp 真机、via/also/ports/look 等字段组合的真实节点行为。
+
+## 路由器真实节点实测（2027-01-01，aarch64，独立 socks 入站）
+
+fork arm64 二进制（路由器标签 + `with_tsubasa`，tsubasa 已打
+faketcp Control 补丁，strip 后约 59MB）传路由器 `/tmp` 独立运行，
+不替换现行 sing-box。curl `--socks5-hostname` 且清掉代理环境变量，
+先验出口再测速：
+
+- tsubasa HK2：出口原生 HK，204 warm 2.92s（sidecar 同日 2.62s），
+  hark 200（1.44s），UDP DNS 通（298ms），10MB 2.94MB/s。
+- tsubasa HK：出口原生 HK（IPv6），204 0.69/0.66s（sidecar 0.69s），
+  hark 200（1.96s），UDP DNS 通（309ms），10MB 3.96MB/s。
+- tsubasa HK1：原生与 yamabiko sidecar 同日均不通（faketcp 握手
+  能建会话、数据流断；udp 会话建不起来），属节点/服务端当前故障，
+  非 fork 回归；其 US WARP 出口待节点恢复后补测。
+- xhttp 原生（store 四节点，参数原样）：alice10g CDN TLS 与
+  Reality 两节点出口/204 通（warm 约 2.0s/3.9s）；alice 两节点
+  原生与 xray sidecar 同日均慢/失败。测试配置须带
+  `dns.strategy=prefer_ipv4`，否则 Reality 节点域名解析到 IPv6
+  地址拨号超时（AeroWrt 生成配置本就带 prefer_ipv4）。
+- faketcp-auto 在路由器 root 下实际走 faketcp（HK1 显式 faketcp
+  握手 325ms 建会话；udp 模式会话建不起来可对照），wire 流量
+  直出 WAN、出口正确，无透明代理回环。

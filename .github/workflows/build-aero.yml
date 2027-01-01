@@ -1,0 +1,101 @@
+name: Build AeroWrt core
+
+# AeroWrt 内核 release: 路由器标签 + with_tsubasa, tsubasa 上游打
+# protocol/tsubasa/patches/0001-faketcp-control.patch (faketcp wire 带
+# Control 防回环)。补丁不随模块依赖生效, 这里把模块副本拷出来打补丁,
+# 用 -modfile + replace 指向副本构建, 仓库 go.mod 不动。
+# 含 with_tsubasa 的构建只限非商用 (tsubasa PolyForm Noncommercial),
+# 包内带 LICENSE / LICENSE-tsubasa / NOTICE-tsubasa / THIRD_PARTY。
+
+on:
+  push:
+    tags:
+      - 'v*-aero-*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, goarch: amd64 }
+          - { arch: arm64, goarch: arm64 }
+          - { arch: armv7, goarch: arm, goarm: '7' }
+          - { arch: mipsle, goarch: mipsle, gomips: softfloat }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Prepare patched tsubasa module
+        run: |
+          set -euo pipefail
+          go mod download github.com/AFK-in-RL/tsubasa
+          MODDIR="$(go env GOMODCACHE)/github.com/!a!f!k-in-!r!l/tsubasa@v1.314.3"
+          rm -rf /tmp/tsubasa-patched
+          mkdir -p /tmp/tsubasa-patched
+          cp -r "$MODDIR"/. /tmp/tsubasa-patched/
+          chmod -R u+w /tmp/tsubasa-patched
+          cd /tmp/tsubasa-patched
+          patch -p1 --batch < "$GITHUB_WORKSPACE/protocol/tsubasa/patches/0001-faketcp-control.patch"
+          cd "$GITHUB_WORKSPACE"
+          cp go.mod /tmp/aero.mod
+          cp go.sum /tmp/aero.sum
+          go mod edit -modfile=/tmp/aero.mod -replace=github.com/AFK-in-RL/tsubasa=/tmp/tsubasa-patched
+      - name: Build
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          GOMIPS: ${{ matrix.gomips }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/.*Version = "\(.*\)"/\1/p' constant/version.go)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          PKG="sing-box-${VERSION}-linux-${{ matrix.arch }}"
+          mkdir -p "dist/$PKG"
+          CGO_ENABLED=0 GOOS=linux go build -modfile=/tmp/aero.mod \
+            -tags "with_acme,with_clash_api,with_dhcp,with_gvisor,with_quic,with_tailscale,with_utls,with_wireguard,with_tsubasa" \
+            -trimpath -ldflags "-s -w" -o "dist/$PKG/sing-box" ./cmd/sing-box
+          cp LICENSE THIRD_PARTY "dist/$PKG/"
+          cp protocol/tsubasa/LICENSE "dist/$PKG/LICENSE-tsubasa"
+          cp protocol/tsubasa/NOTICE "dist/$PKG/NOTICE-tsubasa"
+          tar -czf "dist/$PKG.tar.gz" -C dist "$PKG"
+          rm -rf "dist/$PKG"
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum sing-box-*.tar.gz > sha256sums.txt
+          cat sha256sums.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body: |
+            AeroWrt/NekoBox 共用 sing-box fork 内核 (上游 v1.14.13 + neko 补丁集 + XHTTP 客户端传输 + tsubasa outbound)。
+
+            - 标签: with_acme,with_clash_api,with_dhcp,with_gvisor,with_quic,with_tailscale,with_utls,with_wireguard,with_tsubasa
+            - tsubasa 上游已打 faketcp Control 补丁 (protocol/tsubasa/patches/0001)
+            - 含 with_tsubasa 的构建只限非商用 (tsubasa 为 PolyForm Noncommercial License 1.0.0, 见包内 LICENSE-tsubasa 与 NOTICE-tsubasa); 其余部分 GPL-3.0-or-later + 上游附加条款
+            - 下载后先核对 sha256sums.txt
+          files: |
+            dist/sing-box-*.tar.gz
+            dist/sha256sums.txt
