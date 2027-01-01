@@ -1,9 +1,10 @@
 module github.com/sagernet/sing-box
 
-go 1.26.12
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
+	github.com/AFK-in-RL/tsubasa v1.314.3
 	github.com/anytls/sing-anytls v0.0.13
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/caddyserver/zerossl v0.1.6
@@ -38,7 +39,7 @@ require (
 	github.com/sagernet/fswatch v0.1.3-0.20261206004412-0f3da2cc8c36
 	github.com/sagernet/gliderssh v0.3.4-0.20261220033922-3c435f70482b
 	github.com/sagernet/gomobile v0.1.12
-	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.3
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b
 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16

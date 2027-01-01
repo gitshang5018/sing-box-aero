@@ -1,0 +1,26 @@
+Third-party components embedded in this fork beyond the upstream sing-box
+dependency graph (see go.mod for the full module list and each module's own
+license in the module cache / upstream repository).
+
+## tsubasa
+
+- Module: github.com/AFK-in-RL/tsubasa v1.314.3
+- Used by: protocol/tsubasa (build tag with_tsubasa), packages relay,
+  subscribe and crypto.
+- License: PolyForm Noncommercial License 1.0.0. Full text in
+  protocol/tsubasa/LICENSE, required notice in protocol/tsubasa/NOTICE.
+- Restriction: noncommercial use only. Personal use, research, experiment,
+  testing, hobby and other noncommercial purposes are permitted; commercial
+  use or commercial distribution of a build containing with_tsubasa is not
+  licensed by the tsubasa licensor. Distributing copies must include the
+  license terms (or its URL) and the Required Notice line.
+- Local patch record: protocol/tsubasa/patches/ (not applied to the module
+  dependency; see that directory's README).
+
+## sing-box-lx (XHTTP transport)
+
+- Source: Leadaxe/sing-box-lx commit 687f8e9bd88ef5414eea13425ece58f7b55fc4dd,
+  ported into transport/v2rayxhttp and option/v2ray_xhttp*.go; see FORK.md.
+- License: GPL-3.0-or-later with the same additional term as upstream
+  sing-box (no use of the sing-box name or implied association without prior
+  consent). Full text in LICENSE.

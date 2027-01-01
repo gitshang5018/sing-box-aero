@@ -1,0 +1,180 @@
+diff --git a/internal/faketcp/dial.go b/internal/faketcp/dial.go
+index 5edf528..6d18eea 100644
+--- a/internal/faketcp/dial.go
++++ b/internal/faketcp/dial.go
+@@ -11,6 +11,7 @@ import (
+ 	"net/netip"
+ 	"os"
+ 	"sync"
++	"syscall"
+ 	"time"
+ )
+ 
+@@ -48,6 +49,13 @@ type Conn struct {
+ // that is free. mtu says how long a packet may be on the way there as it is asked, and 0 where
+ // that is not known; nil is never. It retransmits the SYN until the handshake completes or timeout elapses.
+ func Dial(localIP netip.Addr, localPort uint16, server netip.AddrPort, mtu func() int, isn uint32, timeout time.Duration) (WireConn, error) {
++	return DialWithControl(localIP, localPort, server, mtu, isn, timeout, nil)
++}
++
++// DialWithControl is Dial with control run on the raw socket before anything
++// is sent (as net.Dialer.Control), e.g. to set SO_MARK or bind an interface so
++// the wire does not ride in a tunnel the caller routes the host into.
++func DialWithControl(localIP netip.Addr, localPort uint16, server netip.AddrPort, mtu func() int, isn uint32, timeout time.Duration, control func(network, address string, c syscall.RawConn) error) (WireConn, error) {
+ 	if localIP.Is4() != server.Addr().Is4() {
+ 		return nil, fmt.Errorf("faketcp: from %v to %v", localIP, server.Addr())
+ 	}
+@@ -56,7 +64,7 @@ func Dial(localIP netip.Addr, localPort uint16, server netip.AddrPort, mtu func(
+ 		if localPort == 0 {
+ 			port = 49152 + mrand.N[uint16](16384) // where Windows takes a connection's from
+ 		}
+-		s, err = openRawSock(localIP, port, server)
++		s, err = openRawSock(localIP, port, server, control)
+ 	}
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/faketcp/raw_darwin.go b/internal/faketcp/raw_darwin.go
+index 71d3028..f1150f9 100644
+--- a/internal/faketcp/raw_darwin.go
++++ b/internal/faketcp/raw_darwin.go
+@@ -51,7 +51,7 @@ type rawSock struct {
+ const captureRoom = 512 << 10
+ 
+ // openRawSock opens a client's wire, for one port that it alone has.
+-func openRawSock(local netip.Addr, port uint16, peer netip.AddrPort) (*rawSock, error) {
++func openRawSock(local netip.Addr, port uint16, peer netip.AddrPort, _ func(network, address string, c syscall.RawConn) error) (*rawSock, error) {
+ 	s := &rawSock{in: -1, out: -1, held: -1, news: -1, six: local.Is6(), ports: onePort(port), to: at(peer.Addr(), 0)}
+ 	err := s.open(local, port, peer)
+ 	if err != nil {
+diff --git a/internal/faketcp/raw_linux.go b/internal/faketcp/raw_linux.go
+index e876fe0..2034349 100644
+--- a/internal/faketcp/raw_linux.go
++++ b/internal/faketcp/raw_linux.go
+@@ -56,12 +56,22 @@ type sender interface {
+ }
+ 
+ // openRawSock opens a client's socket, for one port that it alone has.
+-func openRawSock(local netip.Addr, port uint16, _ netip.AddrPort) (*rawSock, error) {
++func openRawSock(local netip.Addr, port uint16, peer netip.AddrPort, control func(network, address string, c syscall.RawConn) error) (*rawSock, error) {
+ 	fd, err := hold(local, port)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	s, err := newRawSock(onePort(port), local.Is6())
++	if err == nil && control != nil {
++		network := "ip4:tcp"
++		if local.Is6() {
++			network = "ip6:tcp"
++		}
++		if err = control(network, peer.String(), s.rc); err != nil {
++			_ = s.c.Close()
++			s = nil
++		}
++	}
+ 	if err != nil {
+ 		unix.Close(fd)
+ 		return nil, err
+diff --git a/internal/faketcp/raw_other.go b/internal/faketcp/raw_other.go
+index 0439c90..62235d7 100644
+--- a/internal/faketcp/raw_other.go
++++ b/internal/faketcp/raw_other.go
+@@ -6,6 +6,7 @@ package faketcp
+ 
+ import (
+ 	"net/netip"
++	"syscall"
+ 	"time"
+ )
+ 
+@@ -14,6 +15,11 @@ func Dial(localIP netip.Addr, localPort uint16, server netip.AddrPort, mtu func(
+ 	return nil, ErrUnsupported
+ }
+ 
++// DialWithControl is Dial; control is moot where there is no raw socket.
++func DialWithControl(localIP netip.Addr, localPort uint16, server netip.AddrPort, mtu func() int, isn uint32, timeout time.Duration, _ func(network, address string, c syscall.RawConn) error) (WireConn, error) {
++	return nil, ErrUnsupported
++}
++
+ // ListenPorts is unsupported where there is no raw socket to send fake TCP by.
+ func ListenPorts(at netip.Addr, first, last uint16) (WirePacketConn, error) {
+ 	return nil, ErrUnsupported
+diff --git a/internal/faketcp/raw_windows.go b/internal/faketcp/raw_windows.go
+index 16024e6..126e7af 100644
+--- a/internal/faketcp/raw_windows.go
++++ b/internal/faketcp/raw_windows.go
+@@ -13,6 +13,7 @@ import (
+ 	"path/filepath"
+ 	"runtime"
+ 	"sync"
++	"syscall"
+ 	"time"
+ 	"unsafe"
+ 
+@@ -97,7 +98,7 @@ var batches = sync.Pool{New: func() any { return new(batch) }}
+ 
+ // openRawSock diverts the inbound segments of the flow from peer to port: the system's own
+ // connections keep everything else.
+-func openRawSock(_ netip.Addr, port uint16, peer netip.AddrPort) (*rawSock, error) {
++func openRawSock(_ netip.Addr, port uint16, peer netip.AddrPort, _ func(network, address string, c syscall.RawConn) error) (*rawSock, error) {
+ 	if runtime.GOARCH != "amd64" {
+ 		return nil, fmt.Errorf("faketcp: WinDivert has no driver for Windows on %s", runtime.GOARCH)
+ 	}
+diff --git a/relay/faketcp_wire.go b/relay/faketcp_wire.go
+index 29b78db..ad0132c 100644
+--- a/relay/faketcp_wire.go
++++ b/relay/faketcp_wire.go
+@@ -12,6 +12,7 @@ import (
+ 	"net/netip"
+ 	"slices"
+ 	"strconv"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/AFK-in-RL/tsubasa/internal/faketcp"
+@@ -146,16 +147,20 @@ func dueAgain(wc wireConn, most time.Duration) time.Duration {
+ }
+ 
+ // dialFakeTCP brings up a client fake-TCP wire to server from the source IP of
+-// the route to it; isn is from Config.synISN.
+-func dialFakeTCP(server *net.UDPAddr, timeout time.Duration, isn uint32) (wireConn, error) {
+-	probe, err := net.Dial("udp", server.String()) // no packet sent; just resolves the source IP
++// the route to it; isn is from Config.synISN. control, if set, is Config.Control:
++// it runs on the probe socket (so the source IP is the one the marked/bound
++// route gives) and on the raw socket (SO_MARK / SO_BINDTODEVICE), so a client
++// that routes the host's traffic into its own tunnel keeps the fake-TCP wire
++// out of it, as the UDP wire already does through dialUDP.
++func dialFakeTCP(server *net.UDPAddr, timeout time.Duration, isn uint32, control func(network, address string, c syscall.RawConn) error) (wireConn, error) {
++	probe, err := (&net.Dialer{Control: control}).Dial("udp", server.String()) // no packet sent; just resolves the source IP
+ 	if err != nil {
+ 		return nil, fmt.Errorf("faketcp: route to %v: %w", server, err)
+ 	}
+ 	local := probe.LocalAddr().(*net.UDPAddr)
+ 	_ = probe.Close()
+ 	mtu := func() int {
+-		c, err := net.Dial("udp", server.String())
++		c, err := (&net.Dialer{Control: control}).Dial("udp", server.String())
+ 		if err != nil {
+ 			return 0
+ 		}
+@@ -166,7 +171,7 @@ func dialFakeTCP(server *net.UDPAddr, timeout time.Duration, isn uint32) (wireCo
+ 	if !ok {
+ 		return nil, fmt.Errorf("faketcp: bad local ip %v", local.IP)
+ 	}
+-	return faketcp.Dial(lip.Unmap(), 0, toAddrPort(server), mtu, isn, timeout)
++	return faketcp.DialWithControl(lip.Unmap(), 0, toAddrPort(server), mtu, isn, timeout, control)
+ }
+ 
+ // faketcpServerConn adapts a faketcp.WirePacketConn (netip.AddrPort-addressed) to
+diff --git a/relay/relay.go b/relay/relay.go
+index 8e9d3e0..01d4486 100644
+--- a/relay/relay.go
++++ b/relay/relay.go
+@@ -3332,7 +3332,7 @@ func (c Config) dialWire(addr *net.UDPAddr) (wireConn, error) {
+ 		if _, _, err := c.wayOut(addr); err != nil {
+ 			return nil, err
+ 		}
+-		return dialFakeTCPWire(addr, 5*time.Second, c.synISN(time.Now()))
++		return dialFakeTCPWire(addr, 5*time.Second, c.synISN(time.Now()), c.Control)
+ 	}
+ 	from := 0
+ 	if c.Look != "" && len(c.Sites.far(c.kind).Cuts) > 0 && runtime.GOOS != "windows" { // which gives one after another itself

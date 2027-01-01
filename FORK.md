@@ -138,3 +138,71 @@
   stream-up/stream-one 超时（服务端/CDN 只走 packet-up）；store 里
   没有 TLS stream-up 节点，该组合真实节点未验；HTTP/3 真实节点未验
   （VM 无 UDP）；路由器真机未验。
+
+## tsubasa outbound（2027-01-01）
+
+- 来源：`github.com/AFK-in-RL/tsubasa v1.314.3` 公开包 `relay` /
+  `subscribe` / `crypto`，普通模块依赖引入（无 replace、无 vendoring）。
+  Discli 于 2027-01-01 批准方案 A：fork `go` 指令抬到 **1.27.5**
+  （tsubasa v1.314.3 的 go.mod 要求），官方工具链 sha256 校验后构建。
+  依赖连带抬升：`github.com/sagernet/gvisor` mod.1 → mod.3
+  （tsubasa 要求），其余共享模块版本与 fork 原有版本一致；
+  `go mod tidy` 已完整跑通。
+- 许可证：tsubasa 为 **PolyForm Noncommercial License 1.0.0**，原文在
+  `protocol/tsubasa/LICENSE`，Required Notice 在
+  `protocol/tsubasa/NOTICE`，汇总见根目录 `THIRD_PARTY`。
+  **含 `with_tsubasa` 的构建只限非商用**（个人使用/研究/实验/爱好），
+  不得商用或商业分发；分发副本须带许可证条款（或 URL）与
+  Required Notice。fork 本体其余部分仍为 GPL-3.0-or-later + 附加条款。
+- 接入面：build tag `with_tsubasa` 门控（`include/tsubasa.go` /
+  `include/tsubasa_stub.go`）；无 tag 时配置里用 `type:"tsubasa"`
+  明确报错要求 `-tags with_tsubasa`，不静默降级。
+  实现在 `protocol/tsubasa/`（outbound.go / udp.go / options.go），
+  选项结构 `option/tsubasa.go`，类型常量 `constant/proxy.go`。
+- 字段（与 tsubasa 分享链接对齐）：`server`、`server_port`、
+  `password`、`transport`（udp|faketcp|faketcp-auto，空默认 udp，
+  legacy tcp 明确拒绝）、`obfs`、`look`、`sni`、`hello`（空|browser）、
+  `ip`（内层网段字符串）、`also`（地址列表）、`ports`（端口列表）、
+  `via`（链密码，server 为第一跳）。组合校验复用上游
+  `subscribe.ParseURI`（also/ports 与 via 互斥、look 与 obfs 组合等），
+  错误不引用密码。`detour` 不支持、明确报错：wire 直拨，防回环靠
+  dialer 字段（bind_interface / routing_mark /
+  auto_detect_interface）；`netns` 同样明确报错。
+- 行为：TCP 走 `relay.Client.OpenStream`（域名原样交给服务端解析），
+  UDP 走 `OpenUDP` datagram flow，`ListenPacket` 按目标 demux
+  （每目标一条 flow）；FEC 开（Enabled+HARQ），MaxWire 1452、
+  keepalive 15s、Calibrate/DiscoverMTU/Reorder 开，与上游 tun
+  客户端默认一致。应用侧 PacketIO 为 sink：本 outbound 只承载
+  streams/datagram，不接管内层 IP 包（服务端送入的包丢弃并记一次
+  Debug）。拨号等会话建立上限 30s，超时报错说明服务器不可达或
+  密码/transport 不匹配。域名 server 用 sing-box DNS 解析。
+- 防回环：`relay.Config.Control` 接 DefaultDialer 的
+  `UDPListenerControl()`，UDP wire 带 SO_MARK / 绑接口等标记。
+  fake-TCP wire 上游不经 Control：补丁记录在
+  `protocol/tsubasa/patches/0001-faketcp-control.patch`（scratch
+  副本上 linux/windows/darwin/android 构建验证），但**不随模块依赖
+  自动生效**，AeroWrt 构建须 `-overlay` 替换 7 个文件或 replace
+  打过补丁的副本，见该目录 README。不打补丁的兜底是 AeroWrt
+  直连清单列 tsubasa 服务器 IP 及 also 地址。
+- Android：无 CAP_NET_RAW，`faketcp-auto` 降级 udp 并打 Warn
+  （look=tls 同步改 quic），显式 `faketcp` 直接报错说明原因。
+- 验证（2027-01-01，本地 VM，Go 1.27.5）：路由器标签
+  `with_acme,with_clash_api,with_dhcp,with_gvisor,with_quic,
+  with_tailscale,with_utls,with_wireguard` linux/amd64 无 tsubasa
+  构建通过；加 `with_tsubasa` 后 linux/amd64、linux/arm64 构建
+  通过，Android arm64 `include`+`protocol/tsubasa` 包构建通过
+  （NekoBox libcore/gomobile 集成不在本仓验）。`go vet` 与
+  `protocol/tsubasa` 单元测试（字段校验、Android 降级、detour
+  报错、坏字段表）通过。XHTTP 回归：`option` 通过，
+  `transport/v2rayxhttp` 除 5 个 HTTP/3 用例外通过，该 5 个为 VM
+  禁 UDP 所致、与阶段 1 记录一致。三台 VPS 节点配置
+  `sing-box check` 均通过。本地端到端（自建 relay 服务端
+  streams+obfs=tls+FEC，socks 入站 + tsubasa outbound）：
+  会话建立 streams/datagrams 均可用，TCP stream 本地 HTTP 200、
+  Google 204 通，UDP flow 打开且回声 datagram 到达 demux
+  （socks UDP 回复最后一跳被 VM 禁未连接 UDP sendto 拦下）。
+- 未验证：三台 VPS 真实节点实测（VM 出站 UDP 只通 8.8.8.8:53、
+  raw socket 无 CAP_NET_RAW、SSH 密钥未授权，无法从 VM 直连
+  15300；204/出口/hark/UDP DNS/10MB 与 yamabiko sidecar 对比
+  待路由器或 VPS 视角补测）；路由器真机、Android 真机/libcore、
+  faketcp 真机、via/also/ports/look 等字段组合的真实节点行为。
