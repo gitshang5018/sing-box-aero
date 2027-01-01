@@ -43,6 +43,14 @@ func TestStreamConnResetClassifiedClosed(t *testing.T) {
 	}
 }
 
+func TestStreamConnSessionClosedClassifiedClosed(t *testing.T) {
+	conn := &streamConn{Conn: &fakeConn{readErr: errors.New("stream: connection closed")}, destination: "example.com:443"}
+	_, err := conn.Read(make([]byte, 1))
+	if !errors.Is(err, net.ErrClosed) || !E.IsClosedOrCanceled(err) {
+		t.Fatalf("read err = %v, want net.ErrClosed classified closed", err)
+	}
+}
+
 func TestStreamConnOtherErrorsUntouched(t *testing.T) {
 	boom := errors.New("boom")
 	conn := &streamConn{Conn: &fakeConn{readErr: boom}, destination: "example.com:443"}

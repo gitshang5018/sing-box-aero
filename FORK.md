@@ -6,11 +6,11 @@
 ## 上游基线
 
 - 上游：SagerNet/sing-box **v1.14.13**，commit `e154af2`（Bump version）。
-- 当前 fork 版本：`1.14.13-aero-2`（`constant/version.go`，2027-01-01
+- 当前 fork 版本：`1.14.13-aero-3`（`constant/version.go`，2027-01-01
   XHTTP + tsubasa 加完后定版 aero-1，基线步骤时曾为 `1.14.13-neko-1`；
   aero-2 把 tsubasa stream reset 归类为 ECONNRESET，与 TCP RST 同级，
   不再每条拨号失败连接刷一条 ERROR）。
-  Release 标签 `v1.14.13-aero-2`，CI `.github/workflows/build-aero.yml`
+  Release 标签 `v1.14.13-aero-3`，CI `.github/workflows/build-aero.yml`
   产出 linux amd64/arm64/armv7/mipsle 内核包（路由器标签 +
   `with_tsubasa`，tsubasa 副本打 faketcp Control 补丁后以
   `-modfile` + replace 构建）与 `sha256sums.txt`。

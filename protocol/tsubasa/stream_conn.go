@@ -37,8 +37,16 @@ func (c *streamConn) Write(b []byte) (int, error) {
 }
 
 func (c *streamConn) translate(err error) error {
-	if err != nil && err.Error() == "stream: reset" {
+	if err == nil {
+		return nil
+	}
+	switch err.Error() {
+	case "stream: reset":
 		return fmt.Errorf("tsubasa: stream to %s reset: %w", c.destination, syscall.ECONNRESET)
+	case "stream: connection closed":
+		// The relay session under the stream ended (reconnect, server
+		// restart): same class as a TCP connection torn down locally.
+		return fmt.Errorf("tsubasa: stream to %s closed: %w", c.destination, net.ErrClosed)
 	}
 	return err
 }
